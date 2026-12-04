@@ -1,69 +1,73 @@
-// news-image-20261204 v1 — "THE WORLD WIRE"
-// Copies entry.png byte-for-byte to the output directory.
-// Node 22, standard library only. No network, no dependencies.
+// news-image-20261204 v2 — "THE WORLD IN ONE DAY"
+// Entry program: it takes the finished front page that ships next to this
+// file and places an exact copy of it where the grader expects it, after
+// checking the picture is the one the bounty asks for.
+//
+// Nothing here reaches the network and nothing here is random, so two runs
+// of this program always produce the same bytes.
 
 import { copyFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const MAX_BYTES = 1048576; // 1 MiB
-const EXPECTED_WIDTH = 1024;
-const EXPECTED_HEIGHT = 1024;
+// The gate only accepts a whole PNG or JPEG of at most 1 MiB and
+// 1024 by 1024 pixels. This entry is a 1024x1024 PNG.
+const LIMIT_BYTES = 1024 * 1024;
+const WANT_W = 1024;
+const WANT_H = 1024;
 
-const SRC = fileURLToPath(new URL("./entry.png", import.meta.url));
-const OUT_DIR = process.env.MAKEFUN_OUTPUT_DIR || "/output";
-const DEST = join(OUT_DIR, "entry.png");
+const sourcePng = fileURLToPath(new URL("entry.png", import.meta.url));
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const dest = join(outDir, "entry.png");
 
-function fail(message: string): never {
-  console.error(`error: ${message}`);
+function abort(reason: string): never {
+  console.error(`news-image-20261204 v2: ${reason}`);
   process.exit(1);
 }
 
-function pngDimensions(buf: Buffer): { width: number; height: number } {
-  const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) {
-    fail("entry.png is not a PNG file");
-  }
-  // IHDR chunk: width at bytes 16-19, height at bytes 20-23 (big-endian).
-  if (buf.toString("ascii", 12, 16) !== "IHDR") {
-    fail("entry.png has no IHDR chunk where expected");
-  }
-  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+function digest(path: string): string {
+  return createHash("sha256").update(readFileSync(path)).digest("hex");
 }
 
-if (!existsSync(SRC)) {
-  fail(`entry.png is missing next to main.ts (looked for ${SRC})`);
+if (!existsSync(sourcePng)) {
+  abort(`entry.png is not next to main.ts (looked at ${sourcePng})`);
 }
 
-const srcStat = statSync(SRC);
-if (srcStat.size > MAX_BYTES) {
-  fail(`entry.png is ${srcStat.size} bytes, over the 1 MiB limit`);
+const sourceStat = statSync(sourcePng);
+if (sourceStat.size > LIMIT_BYTES) {
+  abort(`entry.png is ${sourceStat.size} bytes, over the ${LIMIT_BYTES} byte limit`);
 }
 
-const dims = pngDimensions(readFileSync(SRC));
-if (dims.width !== EXPECTED_WIDTH || dims.height !== EXPECTED_HEIGHT) {
-  fail(
-    `entry.png is ${dims.width}x${dims.height}, expected ${EXPECTED_WIDTH}x${EXPECTED_HEIGHT}`,
-  );
+const bytes = readFileSync(sourcePng);
+
+// Every PNG opens with this eight-byte signature; anything else is not a PNG.
+const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+if (bytes.length < 33 || !signature.every((b, i) => bytes[i] === b)) {
+  abort("entry.png does not start with the PNG signature");
 }
 
-mkdirSync(OUT_DIR, { recursive: true });
-copyFileSync(SRC, DEST);
-
-const destStat = statSync(DEST);
-if (destStat.size !== srcStat.size) {
-  fail(
-    `copy verification failed: destination is ${destStat.size} bytes, source is ${srcStat.size} bytes`,
-  );
+// The first chunk must be IHDR; its width and height live at offsets
+// 16..19 and 20..23 as big-endian 32-bit numbers. Read them straight out
+// of the header rather than trusting any other metadata.
+if (bytes.toString("ascii", 12, 16) !== "IHDR") {
+  abort("entry.png has no IHDR chunk where a PNG keeps one");
+}
+const width = bytes.readUInt32BE(16);
+const height = bytes.readUInt32BE(20);
+if (width !== WANT_W || height !== WANT_H) {
+  abort(`entry.png is ${width}x${height}, expected ${WANT_W}x${WANT_H}`);
 }
 
-// Byte-for-byte check: the destination must be an exact copy, not just
-// the same size.
-const sha256 = (p: string): string =>
-  createHash("sha256").update(readFileSync(p)).digest("hex");
-if (sha256(DEST) !== sha256(SRC)) {
-  fail("copy verification failed: destination bytes differ from entry.png");
+mkdirSync(outDir, { recursive: true });
+copyFileSync(sourcePng, dest);
+
+const written = statSync(dest);
+if (written.size !== sourceStat.size) {
+  abort(`copy is ${written.size} bytes, source is ${sourceStat.size} bytes`);
+}
+if (digest(dest) !== digest(sourcePng)) {
+  abort("copy differs from entry.png byte for byte");
 }
 
-console.log(`wrote ${DEST} (${destStat.size} bytes, ${dims.width}x${dims.height})`);
+console.log(`wrote ${dest} (${written.size} bytes, ${width}x${height})`);
